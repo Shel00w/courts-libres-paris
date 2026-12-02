@@ -1,13 +1,22 @@
 name: Rafraîchir les créneaux
 
+# Trois déclencheurs :
+# - workflow_dispatch : l'appel externe (cron-job.org) toutes les 30 min, et le bouton « Run workflow ».
+#   C'est lui qui rend la mise à jour régulière : GitHub ne retarde pas ces appels.
+# - schedule : filet de sécurité. GitHub ne garantit pas les horaires planifiés
+#   (depuis fin novembre, 2 ou 3 lancements par jour seulement, à des heures aléatoires).
+# - push : republie la page quand le code change.
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Collecter même la nuit ou si les données ont moins de 15 min"
+        type: boolean
+        default: false
   schedule:
-    # Demandé toutes les 15 min de 7 h à 23 h (heure de Paris, 6 h à 22 h l'été).
-    # En pratique GitHub espace les lancements planifiés : compter environ une fois par heure.
-    - cron: "4,19,34,49 5-21 * * *"
+    - cron: "17 6-21 * * *"
 
 permissions:
   contents: read
@@ -26,37 +35,72 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      # Rien à faire la nuit (0 h – 7 h, heure de Paris) ni si une collecte vient d'avoir lieu.
+      - name: Vérifier s'il faut collecter
+        id: gate
+        env:
+          FORCE: ${{ github.event_name == 'push' || inputs.force == true }}
+        run: |
+          PAGE="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/data.json"
+          hour=$(TZ=Europe/Paris date +%-H)
+          if [ "$FORCE" = "true" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$hour" -lt 7 ]; then
+            echo "Nuit à Paris ($hour h) : pas de collecte."; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          age=$(curl -fsS -m 20 "$PAGE?t=$(date +%s)" | python3 -c "
+          import json, sys
+          from datetime import datetime, timezone
+          t = datetime.fromisoformat(json.load(sys.stdin)['generated_at'])
+          print(int((datetime.now(timezone.utc) - t).total_seconds() // 60))" 2>/dev/null || echo 9999)
+          echo "Données publiées il y a $age min."
+          if [ "$age" -lt 15 ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.run == 'true'
+
+      - uses: actions/setup-python@v6
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: "3.12"
 
       - name: Tests du parseur
+        if: steps.gate.outputs.run == 'true'
         run: python -m unittest discover tests
 
       # Si la collecte échoue, on ne republie pas : la page garde les dernières
       # données et affiche « Données anciennes » au bout de 2 h.
       - name: Collecte tennispadel.paris.fr
         id: scrape
+        if: steps.gate.outputs.run == 'true'
         continue-on-error: true
         run: python scraper/scrape.py --out site/data.json
 
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
         if: steps.scrape.outcome == 'success'
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         if: steps.scrape.outcome == 'success'
         with:
           path: site
 
+      # GitHub Pages refuse parfois la publication (« No artifacts named github-pages »),
+      # un incident de son côté : on réessaie une fois après une minute.
       - id: deploy
         if: steps.scrape.outcome == 'success'
-        uses: actions/deploy-pages@v4
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+
+      - name: Patienter avant de republier
+        if: steps.scrape.outcome == 'success' && steps.deploy.outcome == 'failure'
+        run: sleep 60
+
+      - id: deploy_retry
+        if: steps.scrape.outcome == 'success' && steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v5
 
       # Lancement en rouge dans l'onglet Actions (et e-mail de GitHub) si la collecte a échoué.
       - name: Signaler un échec de collecte
-        if: steps.scrape.outcome != 'success'
+        if: steps.scrape.outcome == 'failure'
         run: |
           echo "::error::Collecte en échec : la page garde les données précédentes. Voir l'étape « Collecte » ci-dessus."
           exit 1

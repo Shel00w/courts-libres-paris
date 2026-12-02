@@ -1,6 +1,6 @@
 # Courts libres Paris
 
-Tous les créneaux libres des centres de tennis de la Ville de Paris (Paris Tennis Padel, dont Aurelle de Paladines à Neuilly et Bobigny), club par club, avec l'adresse, les courts et le prix pour 1 h ou 2 h, sur tous les jours ouverts à la réservation. La page se met à jour toute seule entre 7 h et 23 h : le planning demande un passage toutes les 15 minutes, GitHub en fait en pratique environ un par heure.
+Tous les créneaux libres des centres de tennis de la Ville de Paris (Paris Tennis Padel, dont Aurelle de Paladines à Neuilly et Bobigny), club par club, avec l'adresse, les courts et le prix pour 1 h ou 2 h, sur tous les jours ouverts à la réservation. La page se met à jour toute seule toutes les 30 minutes de 7 h à minuit.
 
 L'app affiche la dispo. Chaque numéro de court ouvre directement la réservation de ce créneau sur [Paris Tennis Padel](https://tennispadel.paris.fr/tennispadel/jsp/site/Portal.jsp?page=paristennis), avec un compte Mon Paris.
 
@@ -33,7 +33,17 @@ Depuis le 3 novembre 2026, la Ville a remplacé tennis.paris.fr par **tennispade
 
 La page propose trois durées : 1 h, 2 h sur le même court, ou 2 h en acceptant de changer de court à l'heure. Elle affiche le prix total, propose le barème réduit (moins de 26 ans domicilié à Paris : 7 € découvert, 12 € couvert) et liste en bas les centres sans créneau libre.
 
-Si une collecte échoue, rien n'est republié : la page garde les données précédentes et affiche « Données anciennes » après 2 h, et le lancement apparaît en rouge dans l'onglet Actions. Si la Ville change encore la structure de son site, c'est `parse_home()` et `parse_centre()` dans `scraper/scrape.py` qu'il faut ajuster.
+Si une collecte échoue, rien n'est republié : la page garde les données précédentes et affiche « Données anciennes » après 2 h, et le lancement apparaît en rouge dans l'onglet Actions. Si GitHub Pages refuse une publication, le workflow réessaie une fois après une minute. Si la Ville change encore la structure de son site, c'est `parse_home()` et `parse_centre()` dans `scraper/scrape.py` qu'il faut ajuster.
+
+## Mise à jour régulière
+
+Les lancements planifiés de GitHub (`schedule`) ne sont pas fiables : depuis fin novembre 2026, GitHub n'en exécutait plus que 2 ou 3 par jour, à des heures aléatoires. La cadence vient donc d'un appel externe :
+
+- un job [cron-job.org](https://cron-job.org) appelle toutes les 30 minutes `POST https://api.github.com/repos/Shel00w/courts-libres-paris/actions/workflows/refresh.yml/dispatches` avec le corps `{"ref":"main"}` ;
+- il s'authentifie avec un jeton GitHub « fine-grained » limité à ce dépôt, avec la seule permission **Actions : Read and write** (en-tête `Authorization: Bearer …`) ;
+- le workflow ne collecte rien la nuit (0 h – 7 h) ni si les données publiées ont moins de 15 minutes ; le `schedule` GitHub reste en filet de sécurité.
+
+Quand le jeton expire, GitHub prévient par e-mail : il suffit d'en générer un nouveau et de le recoller dans l'en-tête du job cron-job.org.
 
 ## En local
 
